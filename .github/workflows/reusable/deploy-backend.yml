@@ -1,0 +1,185 @@
+# .github/workflows/reusable/deploy-backend.yml
+#
+# Reusable workflow: Blue/Green backend deployment via AWS CodeDeploy.
+#
+# Architecture:
+#   GitHub Actions → S3 (deployment bundle) → CodeDeploy → EC2 ASG (Blue/Green)
+#
+# Deployment bundle structure:
+#   anu-app-deploy-<sha>.zip
+#   ├── appspec.yml
+#   ├── image.env            ← contains IMAGE_URI, DEPLOY_ENV, etc.
+#   └── scripts/
+#       └── codedeploy/
+#           ├── application_stop.sh
+#           ├── before_install.sh
+#           ├── after_install.sh
+#           ├── application_start.sh
+#           └── validate_service.sh
+#
+# Blue/Green flow (handled by CodeDeploy + ALB):
+#   1. CodeDeploy provisions new (Green) EC2 instances from the Launch Template
+#   2. Deployment bundle is applied to Green instances
+#   3. ApplicationStop → BeforeInstall → Install → AfterInstall → ApplicationStart
+#   4. ValidateService: /ping must return 200 within 90 s
+#   5. If ValidateService passes: ALB shifts traffic from Blue to Green
+#   6. If ValidateService fails: CodeDeploy automatically rolls back
+#      (traffic stays on Blue, Green instances are terminated)
+#
+# Rollback:
+#   Automatic on ValidateService failure. Manual via:
+#     aws deploy stop-deployment --deployment-id <id> --auto-rollback-enabled
+#
+# Concurrency:
+#   One deployment per environment at a time. Concurrent deployments
+#   are queued by CodeDeploy (not cancelled), ensuring ordering.
+
+name: Deploy Backend — Blue/Green (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "GitHub Environment name (development | qa | production)"
+        type: string
+        required: true
+      deploy-env:
+        description: "Short env name for SSM/S3 paths: dev | qa | prod"
+        type: string
+        required: true
+      aws-region:
+        description: "AWS region"
+        type: string
+        default: "us-east-1"
+      image-uri:
+        description: "Full ECR image URI (e.g., 123...ecr.../repo:git-<sha>)"
+        type: string
+        required: true
+      codedeploy-app-name:
+        description: "CodeDeploy application name"
+        type: string
+        required: true
+      codedeploy-deployment-group:
+        description: "CodeDeploy deployment group name"
+        type: string
+        required: true
+      deployment-bucket:
+        description: "S3 bucket for deployment bundles"
+        type: string
+        required: true
+      app-name:
+        description: "App name prefix (e.g., anu-app)"
+        type: string
+        default: "anu-app"
+    secrets:
+      aws-role-arn:
+        description: "IAM Role ARN to assume via OIDC"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-backend:
+    name: CodeDeploy Blue/Green — ${{ inputs.deploy-env }}
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+
+    permissions:
+      contents: read
+      id-token: write   # Required for OIDC
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: github-actions-be-deploy-${{ github.run_id }}
+
+      - name: Create image.env
+        # This file is included in the deployment bundle and copied to
+        # /opt/anu-app/image.env on EC2 by the appspec.yml files section.
+        # The CodeDeploy scripts source it to get runtime configuration.
+        run: |
+          cat > image.env <<EOF
+          IMAGE_URI=${{ inputs.image-uri }}
+          DEPLOY_ENV=${{ inputs.deploy-env }}
+          APP_NAME=${{ inputs.app-name }}
+          AWS_REGION=${{ inputs.aws-region }}
+          MIGRATION_LOCK_BUCKET=${{ inputs.deployment-bucket }}
+          EOF
+          echo "image.env contents:"
+          cat image.env
+
+      - name: Create deployment bundle
+        run: |
+          BUNDLE_NAME="anu-app-deploy-${{ github.sha }}.zip"
+
+          zip -r "${BUNDLE_NAME}" \
+            appspec.yml \
+            image.env \
+            services/node/api-node/scripts/codedeploy/
+
+          # Restructure: CodeDeploy expects scripts/ at the bundle root
+          # (appspec.yml references `scripts/codedeploy/`, so the zip must
+          # have that path at the root level)
+          unzip -l "${BUNDLE_NAME}"
+
+          echo "BUNDLE_NAME=${BUNDLE_NAME}" >> "$GITHUB_ENV"
+
+      - name: Upload deployment bundle to S3
+        run: |
+          aws s3 cp "${BUNDLE_NAME}" \
+            "s3://${{ inputs.deployment-bucket }}/deployments/${BUNDLE_NAME}" \
+            --region "${{ inputs.aws-region }}"
+
+          echo "Bundle uploaded: s3://${{ inputs.deployment-bucket }}/deployments/${BUNDLE_NAME}"
+
+      - name: Create CodeDeploy deployment
+        id: create-deployment
+        run: |
+          DEPLOYMENT_ID=$(aws deploy create-deployment \
+            --application-name "${{ inputs.codedeploy-app-name }}" \
+            --deployment-group-name "${{ inputs.codedeploy-deployment-group }}" \
+            --s3-location "bucket=${{ inputs.deployment-bucket }},key=deployments/${BUNDLE_NAME},bundleType=zip" \
+            --deployment-config-name CodeDeployDefault.OneAtATime \
+            --description "Deploy git-${{ github.sha }} to ${{ inputs.deploy-env }} by ${{ github.actor }}" \
+            --query "deploymentId" \
+            --output text)
+
+          echo "deployment-id=${DEPLOYMENT_ID}" >> "$GITHUB_OUTPUT"
+          echo "CodeDeploy deployment created: ${DEPLOYMENT_ID}"
+
+      - name: Wait for deployment to complete
+        run: |
+          echo "Waiting for deployment ${{ steps.create-deployment.outputs.deployment-id }}..."
+          echo "Monitor progress at:"
+          echo "  https://console.aws.amazon.com/codesuite/codedeploy/deployments/${{ steps.create-deployment.outputs.deployment-id }}"
+
+          aws deploy wait deployment-successful \
+            --deployment-id "${{ steps.create-deployment.outputs.deployment-id }}" \
+            --region "${{ inputs.aws-region }}"
+
+      - name: Report deployment status
+        if: always()
+        run: |
+          STATUS=$(aws deploy get-deployment \
+            --deployment-id "${{ steps.create-deployment.outputs.deployment-id }}" \
+            --query "deploymentInfo.status" \
+            --output text \
+            --region "${{ inputs.aws-region }}")
+
+          echo "Deployment ${{ steps.create-deployment.outputs.deployment-id }} status: ${STATUS}"
+
+          if [ "${STATUS}" = "Succeeded" ]; then
+            echo "✅ Deployment SUCCEEDED: ${{ inputs.image-uri }}"
+          else
+            echo "❌ Deployment FAILED or ROLLED BACK: ${STATUS}"
+            echo "CodeDeploy handles rollback automatically."
+            echo "The Blue target group is still serving traffic."
+            exit 1
+          fi

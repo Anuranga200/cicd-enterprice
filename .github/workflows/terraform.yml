@@ -1,0 +1,200 @@
+# .github/workflows/terraform.yml
+#
+# Terraform Infrastructure Workflow
+#
+# Handles all Terraform operations across all environments.
+#
+# Plan strategy:
+#   - PR → plan all affected environments (read-only, safe)
+#   - Push to develop → apply dev infrastructure
+#   - Push to qa      → apply QA infrastructure
+#   - Push to main    → apply prod (with `production` environment approval)
+#
+# Why separate from CD workflows?
+#   Infrastructure changes (Terraform) and application deployments (Docker/CodeDeploy)
+#   have different risk profiles, approval requirements, and rollback procedures.
+#   Separating them allows infrastructure changes to be reviewed and applied
+#   independently of application releases.
+#
+# Safety controls:
+#   - terraform fmt -check blocks on formatting violations
+#   - terraform validate blocks on configuration errors
+#   - terraform plan is reviewed before apply
+#   - Production apply requires GitHub Environment approval
+#   - Concurrency: one apply per environment at a time (S3 state lock enforces this too)
+#   - S3-native state locking (Terraform >= 1.10) — no DynamoDB needed
+#
+# Path filter:
+#   Only trigger when Terraform files change to avoid unnecessary infra runs
+#   on pure application code commits.
+
+name: Terraform Infrastructure
+
+on:
+  push:
+    branches: [develop, qa, main]
+    paths:
+      - "terraform/**"
+  pull_request:
+    paths:
+      - "terraform/**"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to apply: dev | qa | prod"
+        required: true
+        type: choice
+        options: [dev, qa, prod]
+      action:
+        description: "Terraform action: plan | apply"
+        required: true
+        type: choice
+        options: [plan, apply]
+
+permissions:
+  contents: read
+
+# ── Pull Request: Plan only ─────────────────────────────────────────────────
+jobs:
+  plan-dev:
+    name: Plan (dev)
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/reusable/terraform-plan.yml
+    with:
+      environment: dev
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  plan-qa:
+    name: Plan (qa)
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/reusable/terraform-plan.yml
+    with:
+      environment: qa
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  plan-prod:
+    name: Plan (prod)
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/reusable/terraform-plan.yml
+    with:
+      environment: prod
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  # ── Push to develop → Apply dev ─────────────────────────────────────────
+  apply-dev:
+    name: Apply (dev)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    environment: development  # Optional: add protection rules if desired
+    concurrency:
+      group: terraform-apply-dev
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    defaults:
+      run:
+        working-directory: terraform/environments/dev
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: tf-apply-dev-${{ github.run_id }}
+
+      - run: terraform fmt -check -recursive ../../
+      - run: terraform init -input=false
+      - run: terraform validate
+      - run: terraform plan -input=false -no-color -out=tfplan.binary
+      - name: Apply
+        run: |
+          terraform apply -input=false -auto-approve tfplan.binary
+          echo "✅ Terraform apply (dev) complete."
+
+  # ── Push to qa → Apply QA ───────────────────────────────────────────────
+  apply-qa:
+    name: Apply (qa)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/qa'
+    runs-on: ubuntu-24.04
+    environment: qa
+    concurrency:
+      group: terraform-apply-qa
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    defaults:
+      run:
+        working-directory: terraform/environments/qa
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: tf-apply-qa-${{ github.run_id }}
+      - run: terraform fmt -check -recursive ../../
+      - run: terraform init -input=false
+      - run: terraform validate
+      - run: terraform plan -input=false -no-color -out=tfplan.binary
+      - name: Apply
+        run: terraform apply -input=false -auto-approve tfplan.binary
+
+  # ── Push to main → Apply prod (APPROVAL REQUIRED) ────────────────────────
+  apply-prod:
+    name: "[APPROVAL REQUIRED] Apply (prod)"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production  # ← Pauses for approval from required reviewers
+    concurrency:
+      group: terraform-apply-prod
+      cancel-in-progress: false
+
+    permissions:
+      contents: read
+      id-token: write
+
+    defaults:
+      run:
+        working-directory: terraform/environments/prod
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: tf-apply-prod-${{ github.run_id }}
+      - run: terraform fmt -check -recursive ../../
+      - run: terraform init -input=false
+      - run: terraform validate
+      - name: Plan (shown to approvers)
+        run: |
+          terraform plan -input=false -no-color -out=tfplan.binary
+          terraform show -no-color tfplan.binary >> "$GITHUB_STEP_SUMMARY"
+      - name: Apply production infrastructure
+        run: terraform apply -input=false -auto-approve tfplan.binary

@@ -1,0 +1,83 @@
+# .github/workflows/cd-dev.yml
+#
+# Continuous Deployment — Development Environment
+#
+# Trigger: push to `develop` branch
+#
+# Flow:
+#   CI (parallel) → Build Docker image → Deploy frontend → Deploy backend
+#
+# Notes:
+#   - Auto-deploys on every push to develop (no approval required)
+#   - Uses the `development` GitHub Environment (protection rules optional here)
+#   - Concurrency: one deploy at a time per environment; new push cancels
+#     the in-progress deploy (safe for dev, where speed > stability)
+
+name: CD — Development
+
+on:
+  push:
+    branches: [develop]
+
+# One deployment at a time. Cancel in-progress if a new commit arrives.
+# In dev, this is acceptable — QA/prod use `cancel-in-progress: false`.
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ── CI Gate ────────────────────────────────────────────────────────────────
+  frontend-ci:
+    name: Frontend CI
+    uses: ./.github/workflows/reusable/frontend-ci.yml
+
+  backend-ci:
+    name: Backend CI
+    uses: ./.github/workflows/reusable/backend-ci.yml
+
+  # ── Build & Push Docker Image ──────────────────────────────────────────────
+  build-backend:
+    name: Build & Push Backend Image
+    needs: [backend-ci]  # Only build if CI passes
+    uses: ./.github/workflows/reusable/build-push-backend.yml
+    with:
+      environment: dev
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  # ── Deploy Frontend ────────────────────────────────────────────────────────
+  deploy-frontend:
+    name: Deploy Frontend to Dev
+    needs: [frontend-ci]  # Only deploy if CI passes
+    uses: ./.github/workflows/reusable/deploy-frontend.yml
+    with:
+      environment: development
+      deploy-env: dev
+      aws-region: us-east-1
+      # These values come from Terraform outputs — set them as GitHub
+      # Environment Variables for the `development` GitHub Environment.
+      s3-bucket: ${{ vars.DEV_S3_BUCKET }}
+      cloudfront-distribution-id: ${{ vars.DEV_CLOUDFRONT_ID }}
+      alb-dns-name: ${{ vars.DEV_ALB_DNS }}
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  # ── Deploy Backend ─────────────────────────────────────────────────────────
+  deploy-backend:
+    name: Deploy Backend to Dev (Blue/Green)
+    needs: [build-backend]  # Must have a pushed image
+    uses: ./.github/workflows/reusable/deploy-backend.yml
+    with:
+      environment: development
+      deploy-env: dev
+      aws-region: us-east-1
+      image-uri: ${{ needs.build-backend.outputs.image-uri }}
+      codedeploy-app-name: anu-app-dev
+      codedeploy-deployment-group: anu-app-dev-bg
+      deployment-bucket: ${{ vars.DEV_DEPLOYMENT_BUCKET }}
+      app-name: anu-app
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}

@@ -1,0 +1,159 @@
+# .github/workflows/reusable/deploy-frontend.yml
+#
+# Reusable workflow: Deploy React frontend to S3 + CloudFront.
+#
+# Steps:
+#   1. Build React app with VITE_API_BASE_URL set to the ALB DNS name
+#   2. Sync dist/ to the S3 bucket (--delete removes stale files)
+#   3. Create a CloudFront invalidation to purge the CDN cache
+#   4. Verify the deployment by curling the CloudFront URL
+#
+# Why rebuild per environment instead of promoting the CI artifact?
+#   The React build embeds VITE_API_BASE_URL at compile time (Vite bakes it
+#   into the JS bundle). Each environment has a different ALB DNS name, so a
+#   separate build per environment is required. The source code is the same
+#   (same Git SHA); only the compile-time configuration differs.
+#
+# Security:
+#   - VITE_* variables are NON-SECRET (ALB URL is not a secret)
+#   - Secrets (DB password, AWS keys) are never in the frontend bundle
+#   - S3 bucket is private; CloudFront uses OAC for origin access
+
+name: Deploy Frontend (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "GitHub Environment name (development | qa | production)"
+        type: string
+        required: true
+      aws-region:
+        description: "AWS region"
+        type: string
+        default: "us-east-1"
+      s3-bucket:
+        description: "S3 bucket name for the frontend"
+        type: string
+        required: true
+      cloudfront-distribution-id:
+        description: "CloudFront distribution ID"
+        type: string
+        required: true
+      alb-dns-name:
+        description: "ALB DNS name used as VITE_API_BASE_URL"
+        type: string
+        required: true
+      node-version:
+        description: "Node.js version"
+        type: string
+        default: "24"
+    secrets:
+      aws-role-arn:
+        description: "IAM Role ARN to assume via OIDC"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-frontend:
+    name: Build & Deploy to S3/CloudFront
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+
+    permissions:
+      contents: read
+      id-token: write   # Required for OIDC
+
+    defaults:
+      run:
+        working-directory: services/react/client-react
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: "npm"
+          cache-dependency-path: services/react/client-react/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build React app for ${{ inputs.environment }}
+        run: npm run build
+        env:
+          # VITE_API_BASE_URL is the only build-time configuration.
+          # It is the public ALB DNS name — not a secret.
+          # The build embeds this value into the JS bundle.
+          VITE_API_BASE_URL: "http://${{ inputs.alb-dns-name }}"
+          NODE_ENV: production
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: github-actions-fe-deploy-${{ github.run_id }}
+
+      - name: Sync build to S3
+        run: |
+          aws s3 sync dist/ "s3://${{ inputs.s3-bucket }}/" \
+            --region "${{ inputs.aws-region }}" \
+            --delete \
+            --cache-control "public,max-age=31536000,immutable" \
+            --exclude "index.html"
+
+          # index.html must NOT be cached — it changes on every deploy
+          aws s3 cp dist/index.html "s3://${{ inputs.s3-bucket }}/index.html" \
+            --region "${{ inputs.aws-region }}" \
+            --cache-control "no-cache,no-store,must-revalidate" \
+            --content-type "text/html"
+
+      - name: Invalidate CloudFront cache
+        run: |
+          INVALIDATION_ID=$(aws cloudfront create-invalidation \
+            --distribution-id "${{ inputs.cloudfront-distribution-id }}" \
+            --paths "/*" \
+            --query "Invalidation.Id" \
+            --output text)
+
+          echo "CloudFront invalidation created: ${INVALIDATION_ID}"
+          echo "Waiting for invalidation to complete..."
+
+          aws cloudfront wait invalidation-completed \
+            --distribution-id "${{ inputs.cloudfront-distribution-id }}" \
+            --id "${INVALIDATION_ID}"
+
+          echo "✅ CloudFront cache invalidated."
+
+      - name: Verify deployment
+        run: |
+          CLOUDFRONT_DOMAIN=$(aws cloudfront get-distribution \
+            --id "${{ inputs.cloudfront-distribution-id }}" \
+            --query "Distribution.DomainName" \
+            --output text)
+
+          echo "Verifying deployment at: https://${CLOUDFRONT_DOMAIN}"
+
+          # Retry up to 5 times — CloudFront propagation takes a few seconds
+          for i in {1..5}; do
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+              --max-time 10 \
+              "https://${CLOUDFRONT_DOMAIN}/")
+
+            echo "Attempt ${i}/5 — HTTP ${HTTP_STATUS}"
+
+            if [ "${HTTP_STATUS}" = "200" ]; then
+              echo "✅ Frontend deployment verified."
+              exit 0
+            fi
+            sleep 10
+          done
+
+          echo "❌ Frontend verification failed after 5 attempts."
+          exit 1

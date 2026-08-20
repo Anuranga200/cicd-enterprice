@@ -1,0 +1,59 @@
+# .github/dependabot.yml
+#
+# Dependabot configuration.
+# Keeps GitHub Actions pinned versions, npm dependencies, and Docker base images
+# up to date automatically. PRs are created weekly, reviewed before merging.
+#
+# Security model:
+#   Dependabot PRs run with read-only GITHUB_TOKEN — they do NOT trigger
+#   workflows that have write permissions or AWS access.
+#   AWS deployment workflows only trigger on pushes to develop/qa/main.
+
+version: 2
+
+updates:
+  # ── GitHub Actions ─────────────────────────────────────────────────────────
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      actions:
+        patterns: ["*"]
+    labels:
+      - "dependencies"
+      - "github-actions"
+
+  # ── Node.js backend ────────────────────────────────────────────────────────
+  - package-ecosystem: "npm"
+    directory: "/services/node/api-node"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      production-deps:
+        dependency-type: "production"
+      dev-deps:
+        dependency-type: "development"
+    labels:
+      - "dependencies"
+      - "backend"
+    # Allow minor/patch updates automatically; flag major upgrades for review
+    versioning-strategy: "increase"
+
+  # ── React frontend ─────────────────────────────────────────────────────────
+  - package-ecosystem: "npm"
+    directory: "/services/react/client-react"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      production-deps:
+        dependency-type: "production"
+      dev-deps:
+        dependency-type: "development"
+    labels:
+      - "dependencies"
+      - "frontend"
+    versioning-strategy: "increase"

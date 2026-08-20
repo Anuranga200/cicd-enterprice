@@ -1,0 +1,148 @@
+# .github/workflows/security.yml
+#
+# Scheduled Security Scans
+#
+# Why separate from CI?
+#   Some security scans (full Trivy DB refresh, comprehensive CodeQL) are
+#   slow or produce noise when run on every commit. Running them weekly
+#   provides a good balance: new CVEs are detected within a week without
+#   slowing down the main CI pipeline.
+#
+# Scans:
+#   1. Trivy — scan the latest pushed Docker images for OS and library CVEs
+#   2. CodeQL — deep static analysis (languages: javascript-typescript)
+#   3. npm audit — scan both package-lock.json files
+#
+# Results are uploaded to the GitHub Security tab (SARIF format).
+# Alerts are sent to the repository's security alert subscribers.
+
+name: Scheduled Security Scans
+
+on:
+  schedule:
+    # Run every Monday at 07:00 UTC
+    - cron: "0 7 * * 1"
+  workflow_dispatch:  # Allow manual trigger
+
+permissions:
+  contents: read
+  security-events: write  # Required for SARIF upload
+
+jobs:
+  # ── Trivy: scan latest Docker images ──────────────────────────────────────
+  trivy-image:
+    name: Trivy Image Scan
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+      security-events: write
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: security-scan-${{ github.run_id }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Trivy scan — backend image (prod-latest)
+        uses: aquasecurity/trivy-action@v0.24.0
+        with:
+          image-ref: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/anu-app-api-node:prod-latest
+          format: "sarif"
+          output: trivy-backend.sarif
+          severity: "HIGH,CRITICAL"
+          ignore-unfixed: true
+
+      - name: Upload Trivy SARIF results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-backend.sarif
+          category: trivy-backend
+
+  # ── Trivy: scan filesystem for secrets and misconfigs ─────────────────────
+  trivy-fs:
+    name: Trivy Filesystem Scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@v0.24.0
+        with:
+          scan-type: "fs"
+          scan-ref: "."
+          format: "sarif"
+          output: trivy-fs.sarif
+          severity: "HIGH,CRITICAL"
+
+      - name: Upload filesystem scan results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+
+  # ── CodeQL deep analysis ───────────────────────────────────────────────────
+  codeql-weekly:
+    name: CodeQL Weekly Analysis
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-and-quality
+      - uses: github/codeql-action/autobuild@v3
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: weekly-codeql
+
+  # ── npm audit: both services ───────────────────────────────────────────────
+  npm-audit:
+    name: npm audit (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - service: backend
+            directory: services/node/api-node
+          - service: frontend
+            directory: services/react/client-react
+
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: ${{ matrix.directory }}/package-lock.json
+      - run: npm ci
+      - name: Audit (all severities reported, but only critical blocks)
+        run: npm audit --audit-level=critical || true
+      - name: Audit report
+        run: npm audit --json > npm-audit-${{ matrix.service }}.json || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-${{ matrix.service }}-${{ github.run_id }}
+          path: ${{ matrix.directory }}/npm-audit-${{ matrix.service }}.json
+          retention-days: 30

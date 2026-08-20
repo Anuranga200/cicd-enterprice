@@ -1,0 +1,105 @@
+# .github/workflows/cd-prod.yml
+#
+# Continuous Deployment — Production Environment
+#
+# Trigger: push to `main` branch
+#
+# Flow:
+#   CI (parallel) → Build image → [MANUAL APPROVAL] → Deploy backend (B/G) → Deploy frontend
+#
+# Production safety controls:
+#   1. CI must pass (lint, test, audit, Trivy)
+#   2. Manual approval via GitHub Environment protection rules
+#      (configure required reviewers in Settings → Environments → production)
+#   3. Deployment uses the SAME Docker image built in step 1 (immutable SHA tag)
+#   4. Backend deploys Blue/Green via CodeDeploy with automatic rollback
+#   5. Frontend deploys AFTER backend (ensures API changes are live first)
+#   6. Concurrency: one production deployment at a time, never cancelled
+#
+# Artifact promotion (why we DON'T simply retag the QA image):
+#   The `main` branch represents the exact code to deploy. We build from
+#   `main` to guarantee the artifact corresponds to the deployed source.
+#   In a more mature setup, you would promote the QA-validated image by
+#   retagging in ECR — but that requires tracking QA→main promotion events
+#   and adds workflow complexity. Building from `main` is simpler and safe
+#   because the CI gate is identical to QA CI.
+#
+# Production approval:
+#   The `deploy-backend` and `deploy-frontend` jobs use `environment: production`.
+#   GitHub pauses execution at these jobs until a designated reviewer approves.
+#   Approvers are configured in Settings → Environments → production.
+#   Approval is audited (who approved, when, for which SHA).
+
+name: CD — Production
+
+on:
+  push:
+    branches: [main]
+
+# Never cancel a production deployment in progress.
+# Queue new deployments — they run after the current one completes.
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # ── CI Gate (mandatory — must pass before approval is even offered) ─────
+  frontend-ci:
+    name: Frontend CI
+    uses: ./.github/workflows/reusable/frontend-ci.yml
+
+  backend-ci:
+    name: Backend CI
+    uses: ./.github/workflows/reusable/backend-ci.yml
+
+  # ── Build Docker Image ─────────────────────────────────────────────────────
+  # Build BEFORE approval so reviewers can see the Trivy scan results
+  # in the GitHub Actions UI before deciding to approve.
+  build-backend:
+    name: Build & Push Backend Image (prod)
+    needs: [backend-ci]
+    uses: ./.github/workflows/reusable/build-push-backend.yml
+    with:
+      environment: prod
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  # ── Production Backend Deployment (requires approval) ──────────────────────
+  # The `production` GitHub Environment has required reviewers configured.
+  # GitHub will pause here and send a notification to the configured reviewers.
+  deploy-backend:
+    name: "[APPROVAL REQUIRED] Deploy Backend to Production"
+    needs: [build-backend, frontend-ci]  # Both CI gates AND the image build must pass
+    uses: ./.github/workflows/reusable/deploy-backend.yml
+    with:
+      environment: production            # ← triggers approval gate
+      deploy-env: prod
+      aws-region: us-east-1
+      image-uri: ${{ needs.build-backend.outputs.image-uri }}
+      codedeploy-app-name: anu-app-prod
+      codedeploy-deployment-group: anu-app-prod-bg
+      deployment-bucket: ${{ vars.PROD_DEPLOYMENT_BUCKET }}
+      app-name: anu-app
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  # ── Production Frontend Deployment ────────────────────────────────────────
+  # Deploys AFTER backend Blue/Green is complete and traffic has switched.
+  # This ordering ensures the new API routes are live before the new UI
+  # that calls them is served from CloudFront.
+  deploy-frontend:
+    name: Deploy Frontend to Production
+    needs: [deploy-backend]
+    uses: ./.github/workflows/reusable/deploy-frontend.yml
+    with:
+      environment: production
+      deploy-env: prod
+      aws-region: us-east-1
+      s3-bucket: ${{ vars.PROD_S3_BUCKET }}
+      cloudfront-distribution-id: ${{ vars.PROD_CLOUDFRONT_ID }}
+      alb-dns-name: ${{ vars.PROD_ALB_DNS }}
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}

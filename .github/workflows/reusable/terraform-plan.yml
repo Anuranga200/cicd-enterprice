@@ -1,0 +1,112 @@
+# .github/workflows/reusable/terraform-plan.yml
+#
+# Reusable workflow: Terraform fmt / init / validate / plan
+#
+# Called by: terraform.yml (on PRs for plan review)
+#
+# Outputs:
+#   The plan is displayed as a step log AND uploaded as an artifact.
+#   On PRs, the plan output is also posted as a workflow annotation.
+#
+# Why plan but not apply here?
+#   Enterprise practice: plan is a read-only operation safe to run on any
+#   PR or branch push. Apply changes infrastructure and must be controlled.
+#   Apply happens only in terraform.yml under branch-specific concurrency
+#   controls and (for prod) environment protection rules.
+
+name: Terraform Plan (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Terraform environment directory: dev | qa | prod"
+        type: string
+        required: true
+      aws-region:
+        description: "AWS region"
+        type: string
+        default: "us-east-1"
+      terraform-version:
+        description: "Terraform version"
+        type: string
+        default: "1.10.5"
+    secrets:
+      aws-role-arn:
+        description: "IAM Role ARN for terraform plan (read-only permissions)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  terraform-plan:
+    name: Plan — ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: read
+      id-token: write   # Required for OIDC
+
+    defaults:
+      run:
+        working-directory: terraform/environments/${{ inputs.environment }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform ${{ inputs.terraform-version }}
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false   # Disable wrapper for clean exit codes
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: github-actions-tf-plan-${{ github.run_id }}
+
+      - name: terraform fmt -check
+        id: fmt
+        run: terraform fmt -check -recursive ../../
+        continue-on-error: false   # Formatting errors block the PR
+
+      - name: terraform init
+        id: init
+        run: |
+          terraform init \
+            -input=false \
+            -backend=true
+
+      - name: terraform validate
+        id: validate
+        run: terraform validate -no-color
+
+      - name: terraform plan
+        id: plan
+        run: |
+          terraform plan \
+            -input=false \
+            -no-color \
+            -out=tfplan.binary
+
+          # Convert to human-readable form for artifact and annotation
+          terraform show -no-color tfplan.binary > tfplan.txt
+
+          echo "### Terraform Plan — ${{ inputs.environment }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat tfplan.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload plan artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tfplan-${{ inputs.environment }}-${{ github.run_id }}
+          path: |
+            terraform/environments/${{ inputs.environment }}/tfplan.binary
+            terraform/environments/${{ inputs.environment }}/tfplan.txt
+          retention-days: 7
+          if-no-files-found: error

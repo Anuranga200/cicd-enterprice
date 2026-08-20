@@ -1,0 +1,77 @@
+# .github/workflows/cd-qa.yml
+#
+# Continuous Deployment — QA Environment
+#
+# Trigger: push to `qa` branch
+#
+# Flow: identical to cd-dev.yml but targets the `qa` GitHub Environment.
+#
+# Notes:
+#   - Auto-deploys on push to qa (no approval)
+#   - Does NOT cancel in-progress deployments (unlike dev).
+#     Reasoning: QA runs longer test suites; cancelling mid-deploy could
+#     leave the environment in an inconsistent state. Queuing is safer.
+#   - Uses the `qa` GitHub Environment — optional protection rules can be
+#     added here (e.g., require passing integration tests before deploy)
+
+name: CD — QA
+
+on:
+  push:
+    branches: [qa]
+
+# Queue deployments — don't cancel in-progress
+concurrency:
+  group: deploy-qa
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-ci:
+    name: Frontend CI
+    uses: ./.github/workflows/reusable/frontend-ci.yml
+
+  backend-ci:
+    name: Backend CI
+    uses: ./.github/workflows/reusable/backend-ci.yml
+
+  build-backend:
+    name: Build & Push Backend Image
+    needs: [backend-ci]
+    uses: ./.github/workflows/reusable/build-push-backend.yml
+    with:
+      environment: qa
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  deploy-frontend:
+    name: Deploy Frontend to QA
+    needs: [frontend-ci]
+    uses: ./.github/workflows/reusable/deploy-frontend.yml
+    with:
+      environment: qa
+      deploy-env: qa
+      aws-region: us-east-1
+      s3-bucket: ${{ vars.QA_S3_BUCKET }}
+      cloudfront-distribution-id: ${{ vars.QA_CLOUDFRONT_ID }}
+      alb-dns-name: ${{ vars.QA_ALB_DNS }}
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  deploy-backend:
+    name: Deploy Backend to QA (Blue/Green)
+    needs: [build-backend]
+    uses: ./.github/workflows/reusable/deploy-backend.yml
+    with:
+      environment: qa
+      deploy-env: qa
+      aws-region: us-east-1
+      image-uri: ${{ needs.build-backend.outputs.image-uri }}
+      codedeploy-app-name: anu-app-qa
+      codedeploy-deployment-group: anu-app-qa-bg
+      deployment-bucket: ${{ vars.QA_DEPLOYMENT_BUCKET }}
+      app-name: anu-app
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}

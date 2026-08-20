@@ -1,0 +1,110 @@
+# .github/workflows/reusable/backend-ci.yml
+#
+# Reusable workflow: Backend CI
+#
+# Called by: pr.yml, cd-dev.yml, cd-qa.yml, cd-prod.yml
+#
+# Jobs:
+#   lint-format   → ESLint + Prettier check
+#   test          → Vitest unit tests (database mocked — no real MySQL required)
+#   audit         → npm audit for known vulnerabilities
+
+name: Backend CI (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: "Node.js version to use"
+        type: string
+        default: "24"
+      working-directory:
+        description: "Path to the Node.js API"
+        type: string
+        default: "services/node/api-node"
+
+permissions:
+  contents: read
+
+jobs:
+  lint-format:
+    name: Lint & Format Check
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: "npm"
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Prettier check
+        run: npm run format:check
+
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: "npm"
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install dependencies (including devDependencies for tests)
+        run: npm ci
+
+      - name: Run Vitest with coverage
+        # DATABASE_URL is NOT set intentionally — db.js is mocked in tests
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-coverage-${{ github.run_id }}
+          path: ${{ inputs.working-directory }}/coverage/
+          retention-days: 14
+
+  audit:
+    name: Dependency Security Audit
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: "npm"
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: npm audit (high/critical vulnerabilities block the pipeline)
+        # --audit-level=high: block on HIGH and CRITICAL, allow LOW and MODERATE
+        run: npm audit --audit-level=high --production

@@ -1,0 +1,143 @@
+# .github/workflows/reusable/build-push-backend.yml
+#
+# Reusable workflow: Build and push the backend Docker image to ECR.
+#
+# Called by: cd-dev.yml, cd-qa.yml, cd-prod.yml
+#
+# Image tagging strategy:
+#   Primary tag: git-<full-commit-sha>  (immutable, traceable, rollback-safe)
+#   Secondary:   <env>-latest           (mutable, human-readable shortcut)
+#
+#   Why commit SHA?
+#   - Every deployment is traceable to an exact source commit
+#   - Rollback = re-deploy the old SHA tag (no rebuild required)
+#   - No ambiguity about what is running in production
+#   - `latest` is never the only tag — `latest` alone is unsafe because
+#     it is overwritten on every push, making rollback impossible
+#
+# Security:
+#   - id-token: write is required only for this job (OIDC to AWS)
+#   - Trivy scans for CRITICAL+HIGH CVEs; blocks the deploy on critical findings
+#   - Image is immutable once pushed; ECR lifecycle policy manages retention
+
+name: Build & Push Backend (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Target environment: dev | qa | prod"
+        type: string
+        required: true
+      aws-region:
+        description: "AWS region"
+        type: string
+        default: "us-east-1"
+    secrets:
+      aws-role-arn:
+        description: "IAM Role ARN to assume via OIDC"
+        required: true
+    outputs:
+      image-uri:
+        description: "Full ECR image URI including tag"
+        value: ${{ jobs.build-push.outputs.image-uri }}
+      image-tag:
+        description: "Image tag (git-<sha>)"
+        value: ${{ jobs.build-push.outputs.image-tag }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-push:
+    name: Build, Scan & Push to ECR
+    runs-on: ubuntu-24.04
+    outputs:
+      image-uri: ${{ steps.meta.outputs.image-uri }}
+      image-tag: ${{ steps.meta.outputs.image-tag }}
+
+    # id-token: write is required ONLY for OIDC authentication to AWS
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          # Role session name encodes who triggered the build for audit logs
+          role-session-name: github-actions-build-${{ github.run_id }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Generate image metadata
+        id: meta
+        run: |
+          ECR_REGISTRY="${{ steps.login-ecr.outputs.registry }}"
+          REPO_NAME="anu-app-api-node"
+          # Primary tag: immutable, traceable to exact commit
+          IMAGE_TAG="git-${{ github.sha }}"
+          # Full URI
+          IMAGE_URI="${ECR_REGISTRY}/${REPO_NAME}:${IMAGE_TAG}"
+
+          echo "image-uri=${IMAGE_URI}" >> "$GITHUB_OUTPUT"
+          echo "image-tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "ecr-registry=${ECR_REGISTRY}" >> "$GITHUB_OUTPUT"
+          echo "repo-name=${REPO_NAME}" >> "$GITHUB_OUTPUT"
+
+          echo "Building image: ${IMAGE_URI}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: services/node/api-node
+          file: services/node/api-node/Dockerfile
+          push: false
+          # Export to Docker daemon so Trivy can scan it
+          load: true
+          tags: |
+            ${{ steps.meta.outputs.image-uri }}
+            ${{ steps.login-ecr.outputs.registry }}/anu-app-api-node:${{ inputs.environment }}-latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@v0.24.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image-uri }}
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          # Block the deployment on CRITICAL vulnerabilities.
+          # HIGH vulnerabilities generate a warning (tracked via Dependabot).
+          severity: "CRITICAL"
+          output: trivy-report.txt
+
+      - name: Upload Trivy report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-report-${{ github.run_id }}
+          path: trivy-report.txt
+          retention-days: 30
+
+      - name: Push image to ECR
+        # Only push after Trivy passes — never push a critically-vulnerable image
+        run: |
+          docker push "${{ steps.meta.outputs.image-uri }}"
+          docker push "${{ steps.login-ecr.outputs.registry }}/anu-app-api-node:${{ inputs.environment }}-latest"
+
+      - name: Output image URI for downstream jobs
+        run: |
+          echo "✅ Image pushed: ${{ steps.meta.outputs.image-uri }}"

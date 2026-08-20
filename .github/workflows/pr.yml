@@ -1,0 +1,111 @@
+# .github/workflows/pr.yml
+#
+# Pull Request CI Workflow
+#
+# Triggers: any pull_request event (opened, synchronize, reopened)
+#
+# Purpose:
+#   Quality gate — every PR must pass before it can be merged.
+#   DOES NOT deploy or modify any infrastructure.
+#
+# Jobs (run in parallel — fail fast):
+#   frontend-ci      → lint, format, test, build
+#   backend-ci       → lint, format, test, npm audit
+#   terraform-plan   → fmt check, validate, plan (all 3 environments)
+#   security         → CodeQL static analysis
+#
+# Why parallel?
+#   Frontend and backend are independent. Terraform is independent.
+#   Running them in parallel reduces PR feedback time from ~12 min → ~4 min.
+#
+# Security model:
+#   - No AWS credentials in PR workflows from forks (OIDC trust policy
+#     restricts to branches in the target repo, not fork PRs)
+#   - Terraform plan requires AWS read-only access — the OIDC trust policy
+#     allows pull_request triggers from the repo's own PRs only
+#   - No secrets are passed to fork PR workflows
+
+name: Pull Request CI
+
+on:
+  pull_request:
+    branches: [develop, qa, main]
+
+# Cancel in-progress runs for the same PR when new commits are pushed
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ── Frontend CI ────────────────────────────────────────────────────────────
+  frontend-ci:
+    name: Frontend CI
+    uses: ./.github/workflows/reusable/frontend-ci.yml
+
+  # ── Backend CI ─────────────────────────────────────────────────────────────
+  backend-ci:
+    name: Backend CI
+    uses: ./.github/workflows/reusable/backend-ci.yml
+
+  # ── Terraform Plan — all environments ─────────────────────────────────────
+  # Plan for all 3 environments so reviewers can see infra impact of the PR
+  terraform-plan-dev:
+    name: Terraform Plan (dev)
+    uses: ./.github/workflows/reusable/terraform-plan.yml
+    with:
+      environment: dev
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  terraform-plan-qa:
+    name: Terraform Plan (qa)
+    uses: ./.github/workflows/reusable/terraform-plan.yml
+    with:
+      environment: qa
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  terraform-plan-prod:
+    name: Terraform Plan (prod)
+    uses: ./.github/workflows/reusable/terraform-plan.yml
+    with:
+      environment: prod
+    secrets:
+      aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+
+  # ── CodeQL Security Analysis ───────────────────────────────────────────────
+  # Runs static analysis for JavaScript/TypeScript.
+  # Detects injection vulnerabilities, XSS, prototype pollution, etc.
+  # Results are visible in the Security tab of the repository.
+  codeql:
+    name: CodeQL Analysis
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write  # Required to publish CodeQL results
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          queries: +security-and-quality
+
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"

@@ -1,0 +1,132 @@
+# .github/workflows/reusable/frontend-ci.yml
+#
+# Reusable workflow: Frontend CI
+#
+# Called by: pr.yml, cd-dev.yml, cd-qa.yml, cd-prod.yml
+#
+# Jobs (all run in parallel where possible):
+#   lint-format → ESLint + Prettier check
+#   test        → Vitest unit tests
+#   build       → Vite production build (catches build-time errors)
+#
+# Why separate reusable workflow?
+#   Avoids duplicating 50+ lines across 4 caller workflows. A single change
+#   to this file updates CI for PR, dev, QA, and prod simultaneously.
+
+name: Frontend CI (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: "Node.js version to use"
+        type: string
+        default: "24"
+      working-directory:
+        description: "Path to the React app"
+        type: string
+        default: "services/react/client-react"
+    outputs:
+      build-artifact-name:
+        description: "Name of the uploaded build artifact"
+        value: ${{ jobs.build.outputs.artifact-name }}
+
+# Minimal permissions — this workflow only reads code
+permissions:
+  contents: read
+
+jobs:
+  lint-format:
+    name: Lint & Format Check
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: "npm"
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: Prettier check
+        run: npm run format:check
+
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: "npm"
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Vitest
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontend-coverage-${{ github.run_id }}
+          path: ${{ inputs.working-directory }}/coverage/
+          retention-days: 14
+
+  build:
+    name: Vite Build
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact-name: frontend-dist-${{ github.sha }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ inputs.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: "npm"
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build (Vite)
+        run: npm run build
+        env:
+          # VITE_API_BASE_URL is not needed for the CI build artifact.
+          # The actual URL is injected during the deploy step, which runs
+          # a fresh build with the correct env var for the target environment.
+          VITE_API_BASE_URL: ""
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist-${{ github.sha }}
+          path: ${{ inputs.working-directory }}/dist/
+          retention-days: 7
+          if-no-files-found: error
