@@ -1,4 +1,4 @@
-# .github/workflows/reusable/deploy-backend.yml
+# .github/workflows/deploy-backend.yml
 #
 # Reusable workflow: Blue/Green backend deployment via AWS CodeDeploy.
 #

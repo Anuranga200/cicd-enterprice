@@ -43,18 +43,18 @@ jobs:
   # ── Frontend CI ────────────────────────────────────────────────────────────
   frontend-ci:
     name: Frontend CI
-    uses: .github/workflows/reusable/frontend-ci.yml
+    uses: ./.github/workflows/_frontend-ci.yml
 
   # ── Backend CI ─────────────────────────────────────────────────────────────
   backend-ci:
     name: Backend CI
-    uses: .github/workflows/reusable/backend-ci.yml
+    uses: ./.github/workflows/_backend-ci.yml
 
   # ── Terraform Plan — all environments ─────────────────────────────────────
   # Plan for all 3 environments so reviewers can see infra impact of the PR
   terraform-plan-dev:
     name: Terraform Plan (dev)
-    uses: .github/workflows/reusable/terraform-plan.yml
+    uses: ./.github/workflows/_terraform-plan.yml
     with:
       environment: dev
     secrets:
@@ -62,7 +62,7 @@ jobs:
 
   terraform-plan-qa:
     name: Terraform Plan (qa)
-    uses: .github/workflows/reusable/terraform-plan.yml
+    uses: ./.github/workflows/_terraform-plan.yml
     with:
       environment: qa
     secrets:
@@ -70,7 +70,7 @@ jobs:
 
   terraform-plan-prod:
     name: Terraform Plan (prod)
-    uses: .github/workflows/reusable/terraform-plan.yml
+    uses: ./.github/workflows/_terraform-plan.yml
     with:
       environment: prod
     secrets:

@@ -31,16 +31,16 @@ permissions:
 jobs:
   frontend-ci:
     name: Frontend CI
-    uses: ./.github/workflows/reusable/frontend-ci.yml
+    uses: ./.github/workflows/_frontend-ci.yml
 
   backend-ci:
     name: Backend CI
-    uses: ./.github/workflows/reusable/backend-ci.yml
+    uses: ./.github/workflows/_backend-ci.yml
 
   build-backend:
     name: Build & Push Backend Image
     needs: [backend-ci]
-    uses: ./.github/workflows/reusable/build-push-backend.yml
+    uses: ./.github/workflows/_build-push-backend.yml
     with:
       environment: qa
     secrets:
@@ -49,7 +49,7 @@ jobs:
   deploy-frontend:
     name: Deploy Frontend to QA
     needs: [frontend-ci]
-    uses: ./.github/workflows/reusable/deploy-frontend.yml
+    uses: ./.github/workflows/_deploy-frontend.yml
     with:
       environment: qa
       deploy-env: qa
@@ -63,7 +63,7 @@ jobs:
   deploy-backend:
     name: Deploy Backend to QA (Blue/Green)
     needs: [build-backend]
-    uses: ./.github/workflows/reusable/deploy-backend.yml
+    uses: ./.github/workflows/_deploy-backend.yml
     with:
       environment: qa
       deploy-env: qa

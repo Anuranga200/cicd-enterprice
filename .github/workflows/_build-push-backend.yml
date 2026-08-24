@@ -1,4 +1,4 @@
-# .github/workflows/reusable/build-push-backend.yml
+# .github/workflows/build-push-backend.yml
 #
 # Reusable workflow: Build and push the backend Docker image to ECR.
 #

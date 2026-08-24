@@ -1,4 +1,4 @@
-# .github/workflows/reusable/deploy-frontend.yml
+# .github/workflows/deploy-frontend.yml
 #
 # Reusable workflow: Deploy React frontend to S3 + CloudFront.
 #

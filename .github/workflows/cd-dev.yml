@@ -32,17 +32,17 @@ jobs:
   # ── CI Gate ────────────────────────────────────────────────────────────────
   frontend-ci:
     name: Frontend CI
-    uses: ./.github/workflows/reusable/frontend-ci.yml
+    uses: ./.github/workflows/_frontend-ci.yml
 
   backend-ci:
     name: Backend CI
-    uses: ./.github/workflows/reusable/backend-ci.yml
+    uses: ./.github/workflows/_backend-ci.yml
 
   # ── Build & Push Docker Image ──────────────────────────────────────────────
   build-backend:
     name: Build & Push Backend Image
     needs: [backend-ci]  # Only build if CI passes
-    uses: ./.github/workflows/reusable/build-push-backend.yml
+    uses: ./.github/workflows/_build-push-backend.yml
     with:
       environment: dev
     secrets:
@@ -52,7 +52,7 @@ jobs:
   deploy-frontend:
     name: Deploy Frontend to Dev
     needs: [frontend-ci]  # Only deploy if CI passes
-    uses: ./.github/workflows/reusable/deploy-frontend.yml
+    uses: ./.github/workflows/_deploy-frontend.yml
     with:
       environment: development
       deploy-env: dev
@@ -69,7 +69,7 @@ jobs:
   deploy-backend:
     name: Deploy Backend to Dev (Blue/Green)
     needs: [build-backend]  # Must have a pushed image
-    uses: ./.github/workflows/reusable/deploy-backend.yml
+    uses: ./.github/workflows/_deploy-backend.yml
     with:
       environment: development
       deploy-env: dev

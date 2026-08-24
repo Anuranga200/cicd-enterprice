@@ -1,4 +1,4 @@
-# .github/workflows/reusable/terraform-plan.yml
+# .github/workflows/terraform-plan.yml
 #
 # Reusable workflow: Terraform fmt / init / validate / plan
 #

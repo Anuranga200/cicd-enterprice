@@ -1,4 +1,4 @@
-# .github/workflows/reusable/backend-ci.yml
+# .github/workflows/backend-ci.yml
 #
 # Reusable workflow: Backend CI
 #
