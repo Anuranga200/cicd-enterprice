@@ -59,7 +59,7 @@ jobs:
   plan-dev:
     name: Plan (dev)
     if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/reusable/terraform-plan.yml
+    uses: .github/workflows/reusable/terraform-plan.yml
     with:
       environment: dev
     secrets:
@@ -68,7 +68,7 @@ jobs:
   plan-qa:
     name: Plan (qa)
     if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/reusable/terraform-plan.yml
+    uses: .github/workflows/reusable/terraform-plan.yml
     with:
       environment: qa
     secrets:
@@ -77,7 +77,7 @@ jobs:
   plan-prod:
     name: Plan (prod)
     if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/reusable/terraform-plan.yml
+    uses: .github/workflows/reusable/terraform-plan.yml
     with:
       environment: prod
     secrets:
