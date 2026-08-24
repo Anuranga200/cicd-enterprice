@@ -22,14 +22,14 @@
     "react-dom": "^18.2.0"
   },
   "devDependencies": {
-    "@eslint/js": "^9.9.0",
-    "@tanstack/react-query-devtools": "^4.24.4",
+    "@eslint/js": "^10.0.1",
+    "@tanstack/react-query-devtools": "^5.101.4",
     "@testing-library/jest-dom": "^6.4.6",
     "@testing-library/react": "^16.0.0",
     "@testing-library/user-event": "^14.5.2",
     "@types/react": "^18.0.26",
     "@types/react-dom": "^18.0.9",
-    "@vitejs/plugin-react-swc": "^3.0.0",
+    "@vitejs/plugin-react-swc": "^4.3.3",
     "@vitest/coverage-v8": "^2.1.0",
     "eslint": "^9.9.0",
     "eslint-plugin-react": "^7.35.0",
@@ -37,7 +37,7 @@
     "globals": "^15.9.0",
     "jsdom": "^25.0.0",
     "prettier": "^3.3.3",
-    "vite": "^7.0.6",
+    "vite": "^8.2.2",
     "vitest": "^2.1.0"
   },
   "engines": {
