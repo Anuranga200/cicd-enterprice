@@ -49,11 +49,11 @@ jobs:
   # ── CI Gate (mandatory — must pass before approval is even offered) ─────
   frontend-ci:
     name: Frontend CI
-    uses: ./.github/workflows/reusable/frontend-ci.yml
+    uses: .github/workflows/reusable/frontend-ci.yml
 
   backend-ci:
     name: Backend CI
-    uses: ./.github/workflows/reusable/backend-ci.yml
+    uses: .github/workflows/reusable/backend-ci.yml
 
   # ── Build Docker Image ─────────────────────────────────────────────────────
   # Build BEFORE approval so reviewers can see the Trivy scan results
@@ -61,7 +61,7 @@ jobs:
   build-backend:
     name: Build & Push Backend Image (prod)
     needs: [backend-ci]
-    uses: ./.github/workflows/reusable/build-push-backend.yml
+    uses: .github/workflows/reusable/build-push-backend.yml
     with:
       environment: prod
     secrets:
@@ -73,7 +73,7 @@ jobs:
   deploy-backend:
     name: "[APPROVAL REQUIRED] Deploy Backend to Production"
     needs: [build-backend, frontend-ci]  # Both CI gates AND the image build must pass
-    uses: ./.github/workflows/reusable/deploy-backend.yml
+    uses: .github/workflows/reusable/deploy-backend.yml
     with:
       environment: production            # ← triggers approval gate
       deploy-env: prod
@@ -93,7 +93,7 @@ jobs:
   deploy-frontend:
     name: Deploy Frontend to Production
     needs: [deploy-backend]
-    uses: ./.github/workflows/reusable/deploy-frontend.yml
+    uses: .github/workflows/reusable/deploy-frontend.yml
     with:
       environment: production
       deploy-env: prod
